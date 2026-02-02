@@ -1,0 +1,8 @@
+{
+  "name": "Edis Chat Bot",
+  "description": "A powerful AI-driven website and app builder inspired by rocket.new, featuring project persistence, integrated chat, and Telegram bot support.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ]
+}
