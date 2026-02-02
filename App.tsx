@@ -37,7 +37,8 @@ import {
   FileUp, 
   Code as CodeIcon, 
   Monitor, 
-  FileJson 
+  FileJson,
+  Coins
 } from 'lucide-react';
 import JSZip from 'jszip';
 import saveAs from 'file-saver';
@@ -55,12 +56,17 @@ import * as telegram from './services/telegramService';
 const STORAGE_KEY = 'edis_projects';
 const ACTIVE_ID_KEY = 'edis_active_id';
 const TG_TOKEN_KEY = 'edis_tg_bot_token';
+const BALANCE_KEY = 'edis_balance';
 const INITIAL_BALANCE = 1000000;
 const COST_PER_GEN = 30000;
 const COST_PER_DEPLOY = 50000;
 
 const App: React.FC = () => {
   const [projects, setProjects] = useState<Project[]>([]);
+  const [balance, setBalance] = useState<number>(() => {
+    const saved = localStorage.getItem(BALANCE_KEY);
+    return saved ? parseInt(saved, 10) : INITIAL_BALANCE;
+  });
   const [tgUsers, setTgUsers] = useState<Record<number, TelegramUser>>({});
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ViewTab>('Chat');
@@ -90,6 +96,7 @@ const App: React.FC = () => {
 
   useEffect(() => { localStorage.setItem(STORAGE_KEY, JSON.stringify(projects)); }, [projects]);
   useEffect(() => { if (activeProjectId) localStorage.setItem(ACTIVE_ID_KEY, activeProjectId); }, [activeProjectId]);
+  useEffect(() => { localStorage.setItem(BALANCE_KEY, balance.toString()); }, [balance]);
 
   const processFile = async (file: File | Blob, fileName: string): Promise<string> => {
     try {
@@ -111,6 +118,12 @@ const App: React.FC = () => {
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    if (balance < COST_PER_GEN) {
+      alert("Insufficient credits to clone this site.");
+      return;
+    }
+
     setIsProcessingFile(true);
     try {
       const code = await processFile(file, file.name);
@@ -169,6 +182,11 @@ const App: React.FC = () => {
   };
 
   const createProject = async (initialPrompt?: string, telegramChatId?: number, projectType: 'website' | 'webapp' = 'website', assets: ProjectAsset[] = [], customName?: string) => {
+    if (initialPrompt && balance < COST_PER_GEN) {
+      alert("Insufficient credits to generate a new project.");
+      return;
+    }
+
     const newId = Math.random().toString(36).substr(2, 9);
     const newProject: Project = {
       id: newId,
@@ -192,6 +210,15 @@ const App: React.FC = () => {
   const handleSendMessage = async (content: string, targetId?: string) => {
     const id = targetId || activeProjectId;
     if (!id) return;
+
+    if (balance < COST_PER_GEN) {
+      alert("Insufficient credits for generation.");
+      return;
+    }
+
+    // Deduct balance
+    setBalance(prev => prev - COST_PER_GEN);
+
     const userMessage: Message = { id: Date.now().toString(), role: 'user', content, timestamp: Date.now() };
     setProjects(prev => prev.map(p => p.id === id ? { ...p, messages: [...p.messages, userMessage], status: 'generating' } : p));
     setIsGenerating(true);
@@ -254,6 +281,8 @@ const App: React.FC = () => {
                   ]);
                   await telegram.sendMessage(chatId, list, { inline_keyboard });
                 }
+              } else if (data === 'check_balance') {
+                await telegram.sendMessage(chatId, `💰 *Your Balance:* ${balance.toLocaleString()} Credits`);
               } else if (data.startsWith('export_zip_')) {
                 const pId = data.replace('export_zip_', '');
                 const project = projects.find(p => p.id === pId);
@@ -283,7 +312,7 @@ const App: React.FC = () => {
     };
     poll();
     return () => { isMounted = false; };
-  }, [projects]);
+  }, [projects, balance]);
 
   const filteredProjects = projects.filter(p => p.name.toLowerCase().includes(searchTerm.toLowerCase()));
 
@@ -318,7 +347,11 @@ const App: React.FC = () => {
               </button>
             ))}
           </div>
-          <div className="flex items-center space-x-3">
+          <div className="flex items-center space-x-4">
+            <div className="hidden lg:flex items-center space-x-2 bg-blue-500/10 border border-blue-500/20 px-3 py-1.5 rounded-xl">
+               <Coins size={14} className="text-blue-400" />
+               <span className="text-xs font-bold text-blue-200">{balance.toLocaleString()}</span>
+            </div>
             <input type="file" ref={fileInputRef} className="hidden" onChange={handleFileUpload} accept=".html,.zip" />
             <Button variant="outline" size="sm" onClick={() => fileInputRef.current?.click()}>
               <FileUp size={14} className="mr-2 text-blue-400" /> Import
@@ -332,6 +365,10 @@ const App: React.FC = () => {
         
         <main className="flex-1 flex overflow-hidden">
           <div className={`${activeTab === 'Chat' ? 'flex w-full md:w-[480px]' : activeTab === 'Code' ? 'hidden lg:flex w-[400px]' : 'hidden'} flex-col border-r border-neutral-800 animate-in slide-in-from-left duration-300`}>
+            <div className="px-6 py-2 border-b border-neutral-800 flex justify-between items-center bg-[#0d0d0d]">
+              <span className="text-[10px] font-bold text-neutral-500 uppercase tracking-widest">Chat Context</span>
+              <span className="text-[9px] font-bold text-blue-400 bg-blue-400/10 px-2 py-0.5 rounded">⚡ {COST_PER_GEN.toLocaleString()} / message</span>
+            </div>
             <ChatInterface messages={activeProject.messages} onSendMessage={(content) => handleSendMessage(content)} isGenerating={isGenerating} />
           </div>
 
@@ -432,9 +469,15 @@ const App: React.FC = () => {
              </button>
            ))}
         </div>
-        <button onClick={() => setDashboardView('integrations')} className="w-12 h-12 rounded-2xl bg-neutral-900 border border-neutral-800 flex items-center justify-center hover:bg-neutral-800 hover:border-neutral-600 transition-all">
-          <Settings size={20} className="text-neutral-400" />
-        </button>
+        <div className="flex items-center space-x-3">
+          <div className="flex items-center space-x-2 bg-neutral-900 border border-neutral-800 px-4 py-2.5 rounded-2xl">
+             <Coins size={16} className="text-blue-400" />
+             <span className="text-sm font-bold text-white">{balance.toLocaleString()}</span>
+          </div>
+          <button onClick={() => setDashboardView('integrations')} className="w-12 h-12 rounded-2xl bg-neutral-900 border border-neutral-800 flex items-center justify-center hover:bg-neutral-800 hover:border-neutral-600 transition-all">
+            <Settings size={20} className="text-neutral-400" />
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 flex flex-col items-center">
@@ -470,6 +513,12 @@ const App: React.FC = () => {
               <div className="relative max-w-3xl mx-auto pt-8">
                 <div className="absolute -inset-2 bg-gradient-to-r from-blue-600 to-indigo-600 rounded-[2.5rem] blur-2xl opacity-10 group-focus-within:opacity-20 transition duration-1000"></div>
                 <div className="relative bg-[#0a0a0a] border border-neutral-800 rounded-[2rem] p-3 shadow-2xl ring-1 ring-white/5">
+                  <div className="absolute top-6 right-8 z-10">
+                     <div className="px-3 py-1 bg-blue-500/10 border border-blue-500/20 rounded-full flex items-center space-x-2">
+                        <Zap size={10} className="text-blue-400" />
+                        <span className="text-[9px] font-bold text-blue-400 uppercase tracking-widest">Est. Cost: {COST_PER_GEN.toLocaleString()}</span>
+                     </div>
+                  </div>
                   <textarea 
                     value={prompt} 
                     onChange={(e) => setPrompt(e.target.value)} 
@@ -480,18 +529,27 @@ const App: React.FC = () => {
                   <div className="flex items-center justify-between px-6 pb-6">
                     <button onClick={() => heroFileInputRef.current?.click()} className="flex items-center space-x-3 px-6 py-3.5 rounded-2xl bg-neutral-900 border border-neutral-800 text-neutral-400 hover:text-white hover:border-neutral-600 transition-all group">
                       <FileUp size={20} className="text-blue-500 group-hover:scale-110 transition-transform" />
-                      <span className="text-xs font-bold uppercase tracking-widest">Clone Existing Site</span>
+                      <div className="flex flex-col items-start">
+                        <span className="text-xs font-bold uppercase tracking-widest">Clone Existing Site</span>
+                        <span className="text-[9px] text-neutral-600">-{COST_PER_GEN.toLocaleString()} credits</span>
+                      </div>
                       <input type="file" ref={heroFileInputRef} className="hidden" onChange={handleFileUpload} accept=".html,.zip" />
                     </button>
                     <button 
                       onClick={() => prompt.trim() && createProject(prompt)} 
-                      disabled={!prompt.trim() || isGenerating} 
-                      className="w-14 h-14 rounded-2xl bg-white text-black flex items-center justify-center hover:scale-105 active:scale-95 transition-all disabled:opacity-20 shadow-[0_0_30px_rgba(255,255,255,0.2)]"
+                      disabled={!prompt.trim() || isGenerating || balance < COST_PER_GEN} 
+                      className={`w-14 h-14 rounded-2xl bg-white text-black flex items-center justify-center hover:scale-105 active:scale-95 transition-all disabled:opacity-20 shadow-[0_0_30px_rgba(255,255,255,0.2)] ${balance < COST_PER_GEN ? 'cursor-not-allowed grayscale' : ''}`}
                     >
                       <ArrowRight size={24} />
                     </button>
                   </div>
                 </div>
+                {balance < COST_PER_GEN && (
+                  <div className="mt-4 flex items-center justify-center space-x-2 text-red-400/80">
+                    <AlertCircle size={14} />
+                    <span className="text-xs font-medium">Insufficient credits for generation. Check your API settings.</span>
+                  </div>
+                )}
               </div>
             </section>
 
@@ -520,7 +578,14 @@ const App: React.FC = () => {
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-8">
                   {TEMPLATES.filter(t => t.name.toLowerCase().includes(searchTerm.toLowerCase())).map(t => (
-                    <TemplateCard key={t.id} template={t} onSelect={(template) => createProject(template.prompt)} />
+                    <div key={t.id} className="relative">
+                       <TemplateCard template={t} onSelect={(template) => createProject(template.prompt)} />
+                       <div className="absolute top-4 right-4 z-10 pointer-events-none">
+                          <div className="px-2 py-0.5 bg-black/40 backdrop-blur-md border border-white/10 rounded text-[9px] font-bold text-blue-400">
+                             ⚡ {COST_PER_GEN.toLocaleString()}
+                          </div>
+                       </div>
+                    </div>
                   ))}
                 </div>
               )}
